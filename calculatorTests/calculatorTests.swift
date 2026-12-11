@@ -2,37 +2,94 @@
 //  calculatorTests.swift
 //  calculatorTests
 //
-//  Created by Алла Дьячкова on 10.10.2026.
+//  Created by lldckv on 10.10.2026.
 //
 
 import XCTest
+import CalculatorCore
 @testable import calculator
 
-final class calculatorTests: XCTestCase {
+@MainActor
+final class calculatorViewModelTests: XCTestCase {
+    private let locale = Locale(identifier: "en_US_POSIX")
 
-    override func setUpWithError() throws {
-        // Put setup code here. This method is called before the invocation of each test method in the class.
+    private func makeViewModel(store: InMemoryCalculatorStore = InMemoryCalculatorStore(),
+                               locale: Locale? = nil) -> CalculatorViewModel {
+        CalculatorViewModel(store: store, locale: locale ?? self.locale)
     }
 
-    override func tearDownWithError() throws {
-        // Put teardown code here. This method is called after the invocation of each test method in the class.
+    func testPressUpdatesDisplay() {
+        let viewModel = makeViewModel()
+        [Key.digit(2), .op(.add), .digit(3), .equals].forEach(viewModel.press)
+        XCTAssertEqual(viewModel.display.primary, "5")
+        XCTAssertEqual(viewModel.display.secondary, "2+3 =")
     }
 
-    func testExample() throws {
-        // This is an example of a functional test case.
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
-        // Any test you write for XCTest can be annotated as throws and async.
-        // Mark your test throws to produce an unexpected failure when your test encounters an uncaught error.
-        // Mark your test async to allow awaiting for asynchronous code to complete. Check the results with assertions afterwards.
-        // XCTest Documentation
-        // https://developer.apple.com/documentation/xctest
+    func testHistoryAndMemorySurviveRecreatingTheViewModel() {
+        let store = InMemoryCalculatorStore()
+        let first = makeViewModel(store: store)
+        [Key.digit(6), .op(.multiply), .digit(7), .equals, .memoryAdd].forEach(first.press)
+
+        // Same thing that happens on relaunch.
+        let second = makeViewModel(store: store)
+        XCTAssertEqual(second.history.count, 1)
+        XCTAssertEqual(second.resultText(for: second.history[0]), "42")
+        XCTAssertEqual(second.memoryText, "42")
     }
 
-    func testPerformanceExample() throws {
-        // This is an example of a performance test case.
-        self.measure {
-            // Put the code you want to measure the time of here.
-        }
+    func testOnlySavesWhenHistoryOrMemoryChanges() {
+        let store = InMemoryCalculatorStore()
+        let viewModel = makeViewModel(store: store)
+        [Key.digit(1), .op(.add), .digit(1)].forEach(viewModel.press)
+        XCTAssertEqual(store.saveCount, 0)
+        viewModel.press(.equals)
+        XCTAssertEqual(store.saveCount, 1)
     }
 
+    func testClearHistory() {
+        let store = InMemoryCalculatorStore()
+        let viewModel = makeViewModel(store: store)
+        [Key.digit(1), .equals].forEach(viewModel.press)
+        viewModel.clearHistory()
+        XCTAssertTrue(viewModel.history.isEmpty)
+        XCTAssertEqual(store.snapshot?.history.count, 0)
+    }
+
+    func testUsesLocaleDecimalSeparator() {
+        let viewModel = makeViewModel(locale: Locale(identifier: "de_DE"))
+        XCTAssertEqual(viewModel.decimalSeparator, ",")
+        [Key.digit(1), .decimalSeparator, .digit(5)].forEach(viewModel.press)
+        XCTAssertEqual(viewModel.display.primary, "1,5")
+    }
+
+    func testUserDefaultsStoreRoundTrip() throws {
+        let suite = "CalculatorTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = UserDefaultsCalculatorStore(defaults: defaults)
+        let snapshot = CalculatorSnapshot(history: [HistoryEntry(expression: [], result: 3)], memory: 7)
+        store.save(snapshot)
+        XCTAssertEqual(store.load(), snapshot)
+    }
+}
+
+final class ThemeTests: XCTestCase {
+    func testHexParsing() {
+        XCTAssertEqual(HexColor.components(from: "#FF0000"),
+                       HexColor.Components(red: 1, green: 0, blue: 0, alpha: 1))
+        XCTAssertEqual(HexColor.components(from: "00FF0080")?.alpha ?? 0, 128.0 / 255, accuracy: 0.0001)
+        XCTAssertNil(HexColor.components(from: "#12"))
+        XCTAssertNil(HexColor.components(from: "#GGGGGG"))
+    }
+
+    func testEveryKeyHasLabelAndUniqueID() {
+        let keys: [Key] = (0...9).map { .digit($0) } + Operator.allCases.map { .op($0) } + [
+            .decimalSeparator, .leftParen, .rightParen, .percent, .toggleSign, .equals, .clear,
+            .backspace, .memoryAdd, .memorySubtract, .memoryRecall, .memoryClear,
+        ]
+        let ids = keys.map(\.accessibilityID)
+        XCTAssertEqual(Set(ids).count, keys.count)
+        XCTAssertTrue(keys.allSatisfy { !$0.label(decimalSeparator: ".").isEmpty })
+    }
 }
